@@ -32,6 +32,10 @@ Server runs at `http://localhost:8000`. Interactive docs at `http://localhost:80
 curl -X POST [http://127.0.0.1:8000/triage](http://127.0.0.1:8000/triage) \
   -H "Content-Type: application/json" \
   -d '{"text": "My invoice charged me twice this month."}'
+
+### Stage 2 Live Model Observation
+Across three test inputs (`prompts/triage-v1.md` with `temperature=0.1`), Gemini returned valid JSON matching the schema on every request: clear billing and bug reports scored `0.98` confidence with `high` urgency, while an ambiguous greeting (`"Hey can you help me with something?"`) followed the fallback rule by returning `"other"`, `"low"` urgency, and `0.3` confidence instead of guessing.
+
 ## Example
 
 ```

@@ -1,13 +1,18 @@
+import json
 import os
+from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from openai import OpenAI
 from llm.schema import CategoryEnum, TriageRequest, TriageResponse, UrgencyEnum
 
 load_dotenv()
 
 app = FastAPI(title="Task API", version="1.0")
+
+PROMPT_PATH = Path(__file__).parent / "prompts" / "triage-v1.md"
 
 tasks = [
     {"id": 1, "title": "Buy milk", "done": False},
@@ -102,7 +107,7 @@ def delete_task(task_id: int):
     return JSONResponse(status_code=404, content={"error": f"Task {task_id} not found"})
 
 
-@app.post("/triage", response_model=TriageResponse, summary="Classify a support message")
+@app.post("/triage", summary="Classify a support message")
 async def triage_message(payload: TriageRequest):
     if os.getenv("LLM_STUB") == "1":
         return TriageResponse(
@@ -112,10 +117,25 @@ async def triage_message(payload: TriageRequest):
             reason="Stubbed response: message reports a service issue.",
         )
 
-    # Stage 2 will wire the real LLM call here
-    return TriageResponse(
-        category=CategoryEnum.other,
-        urgency=UrgencyEnum.low,
-        confidence=0.0,
-        reason="LLM wiring pending Stage 2.",
+    system_prompt = PROMPT_PATH.read_text(encoding="utf-8")
+    client = OpenAI(
+        base_url=os.environ["LLM_BASE_URL"],
+        api_key=os.environ["LLM_API_KEY"],
     )
+
+    completion = client.chat.completions.create(
+        model=os.environ["LLM_MODEL"],
+        temperature=0.1,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": json.dumps({"text": payload.text})},
+        ],
+    )
+
+    raw_text = (completion.choices[0].message.content or "").strip()
+    start = raw_text.find("{")
+    end = raw_text.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        raw_text = raw_text[start : end + 1]
+
+    return JSONResponse(content=json.loads(raw_text))
