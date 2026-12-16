@@ -7,6 +7,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from openai import OpenAI
 from llm.schema import CategoryEnum, TriageRequest, TriageResponse, UrgencyEnum
+from datetime import datetime, timezone
+from pydantic import ValidationError
+
+PROMPT_VERSION = "triage-v1"
+QUARANTINE_PATH = Path(__file__).parent / "logs" / "quarantine.jsonl"
 
 load_dotenv()
 
@@ -107,7 +112,32 @@ def delete_task(task_id: int):
     return JSONResponse(status_code=404, content={"error": f"Task {task_id} not found"})
 
 
-@app.post("/triage", summary="Classify a support message")
+
+
+
+def extract_json_object(raw_text: str) -> str:
+    cleaned = raw_text.strip()
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        return cleaned[start : end + 1]
+    return cleaned
+
+
+def log_quarantine(user_text: str, raw_output: str, error_msg: str) -> None:
+    QUARANTINE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "prompt_version": PROMPT_VERSION,
+        "input": user_text,
+        "raw_output": raw_output,
+        "error": error_msg,
+    }
+    with QUARANTINE_PATH.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
+
+
+@app.post("/triage", response_model=TriageResponse, summary="Classify a support message")
 async def triage_message(payload: TriageRequest):
     if os.getenv("LLM_STUB") == "1":
         return TriageResponse(
@@ -123,19 +153,48 @@ async def triage_message(payload: TriageRequest):
         api_key=os.environ["LLM_API_KEY"],
     )
 
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": json.dumps({"text": payload.text})},
+    ]
+
+    # Attempt 1
     completion = client.chat.completions.create(
         model=os.environ["LLM_MODEL"],
         temperature=0.1,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": json.dumps({"text": payload.text})},
-        ],
+        messages=messages,
     )
+    raw_text = completion.choices[0].message.content or ""
 
-    raw_text = (completion.choices[0].message.content or "").strip()
-    start = raw_text.find("{")
-    end = raw_text.rfind("}")
-    if start != -1 and end != -1 and end > start:
-        raw_text = raw_text[start : end + 1]
+    try:
+        return TriageResponse.model_validate_json(extract_json_object(raw_text))
+    except (ValidationError, ValueError) as first_err:
+        # Repair retry — once and only once
+        repair_messages = messages + [
+            {"role": "assistant", "content": raw_text},
+            {
+                "role": "user",
+                "content": (
+                    f"Your previous answer was rejected for this reason: {first_err}\n"
+                    "Return ONLY corrected JSON matching the required schema."
+                ),
+            },
+        ]
+        repair_completion = client.chat.completions.create(
+            model=os.environ["LLM_MODEL"],
+            temperature=0.0,
+            messages=repair_messages,
+        )
+        repaired_text = repair_completion.choices[0].message.content or ""
 
-    return JSONResponse(content=json.loads(raw_text))
+        try:
+            return TriageResponse.model_validate_json(extract_json_object(repaired_text))
+        except (ValidationError, ValueError) as second_err:
+            log_quarantine(payload.text, repaired_text, str(second_err))
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "error": "Model output failed schema validation after repair retry.",
+                    "prompt_version": PROMPT_VERSION,
+                },
+            )
