@@ -25,6 +25,13 @@ Server runs at `http://localhost:8000`. Interactive docs at `http://localhost:80
 | PUT    | `/tasks/{id}`   | Update a task              | 200     | 400, 404 |
 | DELETE | `/tasks/{id}`   | Delete a task              | 204     | 404      |
 
+## Triage Endpoint (`POST /triage`)
+
+### Valid Request
+```bash
+curl -X POST [http://127.0.0.1:8000/triage](http://127.0.0.1:8000/triage) \
+  -H "Content-Type: application/json" \
+  -d '{"text": "My invoice charged me twice this month."}'
 ## Example
 
 ```
